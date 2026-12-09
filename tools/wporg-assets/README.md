@@ -82,3 +82,20 @@ python3 render.py --banners-only --out ../../.wordpress-org
 
 Requires Python 3 with Pillow, rsvg-convert, optipng, and gifsicle.
 `--banners-only` skips the animated GIF icons.
+
+## Icon transparency
+
+GIF icons keep real transparency outside the rounded tile. Frames are never
+flattened onto white. The tile edge uses a hard alpha threshold (128) and a
+dedicated transparent palette slot (63, inside a 64-color table), so neither
+the 256px nor the 128px icon has a light fringe in the corners. The 128px icon
+is downscaled from the 256px RGBA frames with premultiplied alpha before it is
+quantized.
+
+After writing each icon, `render.py` checks every frame and exits with an error
+if any pixel outside the rounded tile is opaque and light. Check new icons on a
+dark background as well as white before release.
+
+By default the renderer keeps existing `icon-*.gif` files (it still runs the
+corner check on them), so re-running it does not replace the published
+hand-tuned icon animations. Pass `--force-icons` to regenerate them.
