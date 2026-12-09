@@ -15,7 +15,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 HERE = Path(__file__).resolve().parent
 LOGO_SVG = HERE / "src" / "mtz_logo.svg"
@@ -890,58 +890,98 @@ def render_banner(cfg: dict) -> Image.Image:
 
 
 # ---------------------------------------------------------------------------
-# Icons (animated GIF)
+# Icon rendering with real transparency (replaces the old white-matte path)
 # ---------------------------------------------------------------------------
 
+ICON_ALPHA_THRESHOLD = 128  # hard cut: GIF transparency is 1-bit
+ICON_TRANSPARENT_INDEX = 63  # dedicated palette slot (never a color); keeps the global color table at 64
+
+
 def render_icon_frame(cfg: dict, size: int, t: float) -> Image.Image:
+    """One icon frame as RGBA. Pixels outside the rounded tile are fully
+    transparent, and the edge is a hard cut (no partial-alpha fringe)."""
     left = hex_rgb(cfg["accent"][0])
     right = hex_rgb(cfg["accent"][1])
-    # Diagonal-ish gradient by averaging a horizontal one; simple and consistent
     bg = gradient_horizontal((size, size), left, right)
-    # Soft plus pattern, scaled
     step = max(10, size // 7)
     bg = add_plus_pattern(bg, origin=step // 2, step=step, plus=max(3, size // 50), alpha=36)
-    # Clip to rounded square
     rx = int(size * ICON_RX_RATIO)
     out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     paste_rounded(out, bg.convert("RGBA"), (0, 0), rx)
     glyph = render_glyph(cfg["glyph"], size, t)
     out.alpha_composite(glyph)
-    # Re-apply rounded mask so glyph corners don't square off
     mask = rounded_mask((size, size), rx)
     out.putalpha(Image.composite(out.getchannel("A"), Image.new("L", (size, size), 0), mask))
-    # WP.org and most UIs sit the icon on a light page, so flatten onto the
-    # gradient (already clipped) as RGB — but keep the rounded corners by
-    # compositing onto a neutral? Better: flatten onto a copy of the corner
-    # color so there is no halo. We'll flatten onto white, which matches the
-    # plugin directory page, AND the theme also applies border-radius.
-    # Flatten onto the average accent so any residual AA blends in.
-    flat = Image.new("RGB", (size, size), blend(left, right, 0.4))
-    flat.paste(out, (0, 0), out)
-    # Re-mask onto white for clean corners on the WP.org white page
-    final = Image.new("RGB", (size, size), (255, 255, 255))
-    rounded = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    rounded.paste(flat)
-    rounded.putalpha(mask)
-    final.paste(rounded, (0, 0), rounded)
-    return final
+    # Hard alpha threshold on the tile shape itself, so anti-aliased corner
+    # pixels are either fully inside (opaque tile color) or fully transparent.
+    hard = mask.point(lambda v: 255 if v >= ICON_ALPHA_THRESHOLD else 0)
+    out.putalpha(hard)
+    return out
+
+
+def downscale_rgba(im: Image.Image, size: int) -> Image.Image:
+    """Downscale an RGBA frame with premultiplied alpha, then hard-threshold
+    the alpha so the smaller icon has no light fringe either."""
+    im = im.convert("RGBA")
+    r, g, b, a = im.split()
+    # Premultiply each color channel by alpha before resampling so fully
+    # transparent pixels cannot bleed their (arbitrary) color into the edge.
+    pm = Image.merge(
+        "RGBA",
+        (ImageChops.multiply(r, a), ImageChops.multiply(g, a), ImageChops.multiply(b, a), a),
+    )
+    small = pm.resize((size, size), Image.Resampling.LANCZOS)
+    src = small.load()
+    out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    dst = out.load()
+    for y in range(size):
+        for x in range(size):
+            pr, pg, pb, pa = src[x, y]
+            if pa >= ICON_ALPHA_THRESHOLD:
+                f = 255.0 / pa
+                dst[x, y] = (
+                    min(255, int(round(pr * f))),
+                    min(255, int(round(pg * f))),
+                    min(255, int(round(pb * f))),
+                    255,
+                )
+    return out
+
+
+def _icon_palette(frames: list[Image.Image]) -> list[int]:
+    """Shared palette built only from opaque pixels, leaving slot 63 free
+    as the dedicated transparent index."""
+    opaque: list[tuple[int, int, int]] = []
+    for f in (frames[0], frames[len(frames) // 2]):
+        for r, g, b, a in f.convert("RGBA").getdata():
+            if a >= ICON_ALPHA_THRESHOLD:
+                opaque.append((r, g, b))
+    if not opaque:
+        opaque = [(0, 0, 0)]
+    sample = Image.new("RGB", (len(opaque), 1))
+    sample.putdata(opaque)
+    # Quantize to at most 63 colors so slot 63 stays free for transparency.
+    pal = sample.quantize(colors=ICON_TRANSPARENT_INDEX, method=Image.Quantize.MEDIANCUT).getpalette()
+    pal = list(pal[: ICON_TRANSPARENT_INDEX * 3])
+    pal += [0] * ((ICON_TRANSPARENT_INDEX + 1) * 3 - len(pal))  # pad through slot 63
+    return pal
 
 
 def save_gif(frames: list[Image.Image], duration_ms: list[int], path: Path) -> None:
+    """Save RGBA frames as an animated GIF with 1-bit transparency."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    # Quantize with a shared adaptive palette from the first (rest) frame
-    # plus a mid frame, to keep colors stable across the loop.
-    sample = Image.new("RGB", (frames[0].width, frames[0].height * 2))
-    sample.paste(frames[0], (0, 0))
-    sample.paste(frames[len(frames) // 2], (0, frames[0].height))
-    palette = sample.quantize(colors=64, method=Image.Quantize.MEDIANCUT).getpalette()
-
-    def apply_palette(im):
-        pal = Image.new("P", (1, 1))
-        pal.putpalette(palette)
-        return im.convert("RGB").quantize(palette=pal, dither=Image.Dither.FLOYDSTEINBERG)
-
-    q = [apply_palette(f) for f in frames]
+    palette = _icon_palette(frames)
+    pal_img = Image.new("P", (1, 1))
+    pal_img.putpalette(palette)
+    q = []
+    for f in frames:
+        rgba = f.convert("RGBA")
+        p = rgba.convert("RGB").quantize(palette=pal_img, dither=Image.Dither.NONE)
+        alpha = rgba.getchannel("A")
+        transparent = alpha.point(lambda v: 255 if v < ICON_ALPHA_THRESHOLD else 0)
+        p.paste(ICON_TRANSPARENT_INDEX, mask=transparent)
+        p.info["transparency"] = ICON_TRANSPARENT_INDEX
+        q.append(p)
     tmp = path.with_suffix(".pre.gif")
     q[0].save(
         tmp,
@@ -950,29 +990,76 @@ def save_gif(frames: list[Image.Image], duration_ms: list[int], path: Path) -> N
         duration=duration_ms,
         loop=0,
         optimize=False,
-        disposal=2,
+        disposal=1,
+        transparency=ICON_TRANSPARENT_INDEX,
     )
     subprocess.check_call(
-        ["gifsicle", "-O3", "--colors", "64", "--loopcount=forever", "-o", str(path), str(tmp)]
+        [
+            "gifsicle",
+            "-O3",
+            "--loopcount=forever",
+            f"--transparent={ICON_TRANSPARENT_INDEX}",
+            "-o",
+            str(path),
+            str(tmp),
+        ]
     )
     tmp.unlink(missing_ok=True)
+    check_icon_corners(path)
 
 
-def render_icons(cfg: dict, out_dir: Path) -> tuple[Path, Path]:
-    # 3.2s loop at 12.5 fps ≈ 40 frames. Slightly fewer is smaller and still smooth.
+def check_icon_corners(path: Path) -> None:
+    """Fail if any pixel outside the rounded tile is opaque and light.
+
+    Checks the composited image of every frame (so disposal is honored). A pixel
+    counts as outside when its center is more than 1px beyond the corner arc of
+    a rounded square with radius ICON_RX_RATIO * size.
+    """
+    from PIL import ImageSequence
+
+    im = Image.open(path)
+    size = im.size[0]
+    rx = size * ICON_RX_RATIO
+    outside = []
+    for y in range(size):
+        for x in range(size):
+            px, py = x + 0.5, y + 0.5
+            cx = min(max(px, rx), size - rx)
+            cy = min(max(py, rx), size - rx)
+            if math.hypot(px - cx, py - cy) > rx + 1.0:
+                outside.append((x, y))
+    bad = []
+    checked = 0
+    for idx, frame in enumerate(ImageSequence.Iterator(im)):
+        data = frame.convert("RGBA").load()
+        checked += 1
+        for x, y in outside:
+            r, g, b, a = data[x, y]
+            if a > 0 and min(r, g, b) > 170:
+                bad.append((idx, x, y, (r, g, b)))
+    if bad:
+        raise SystemExit(
+            f"{path}: {len(bad)} opaque light pixel(s) outside the rounded tile, "
+            f"e.g. frame {bad[0][0]} at ({bad[0][1]},{bad[0][2]}) {bad[0][3]}"
+        )
+    print(f"  corner check ok: {path.name} ({checked} frames, {len(outside)} outside-tile pixels)")
+
+
+def render_icons(cfg: dict, out_dir: Path, force: bool = False) -> tuple[Path, Path]:
+    p256 = out_dir / "icon-256x256.gif"
+    p128 = out_dir / "icon-128x128.gif"
+    if not force and (p256.exists() or p128.exists()):
+        print(f"  keeping existing icons in {out_dir} (pass --force-icons to regenerate)")
+        for p in (p256, p128):
+            if p.exists():
+                check_icon_corners(p)
+        return p256, p128
     n = 32
     period_ms = 3200
     frame_ms = period_ms // n
     durations = [frame_ms] * n
-    frames_256 = []
-    for i in range(n):
-        t = i / n
-        frames_256.append(render_icon_frame(cfg, 256, t))
-    frames_128 = [
-        f.resize((128, 128), Image.Resampling.LANCZOS) for f in frames_256
-    ]
-    p256 = out_dir / "icon-256x256.gif"
-    p128 = out_dir / "icon-128x128.gif"
+    frames_256 = [render_icon_frame(cfg, 256, i / n) for i in range(n)]
+    frames_128 = [downscale_rgba(f, 128) for f in frames_256]
     save_gif(frames_256, durations, p256)
     save_gif(frames_128, durations, p128)
     return p256, p128
@@ -1015,11 +1102,13 @@ def load_config(path: Path | None, slug: str | None) -> tuple[str, dict]:
     return slug, dict(PLUGINS[slug])
 
 
-def render_one(slug: str, cfg: dict, out_dir: Path, banners_only: bool = False) -> None:
+def render_one(
+    slug: str, cfg: dict, out_dir: Path, banners_only: bool = False, force_icons: bool = False
+) -> None:
     print(f"rendering {slug} -> {out_dir}")
     write_banners(cfg, out_dir)
     if not banners_only:
-        render_icons(cfg, out_dir)
+        render_icons(cfg, out_dir, force=force_icons)
     for p in sorted(out_dir.glob("banner-*")) + sorted(out_dir.glob("icon-*")):
         im = None
         extra = ""
@@ -1039,16 +1128,21 @@ def main() -> None:
     ap.add_argument("--all", action="store_true", help="render every built-in plugin")
     ap.add_argument("--out", type=Path, required=True, help="output directory")
     ap.add_argument("--banners-only", action="store_true", help="skip animated GIF icons")
+    ap.add_argument(
+        "--force-icons",
+        action="store_true",
+        help="regenerate GIF icons even if they already exist (existing icons are kept by default)",
+    )
     args = ap.parse_args()
 
     if args.all:
         for slug, cfg in PLUGINS.items():
             dest = args.out / slug
-            render_one(slug, dict(cfg), dest, banners_only=args.banners_only)
+            render_one(slug, dict(cfg), dest, banners_only=args.banners_only, force_icons=args.force_icons)
         return
 
     slug, cfg = load_config(args.config, args.slug)
-    render_one(slug, cfg, args.out, banners_only=args.banners_only)
+    render_one(slug, cfg, args.out, banners_only=args.banners_only, force_icons=args.force_icons)
 
 
 if __name__ == "__main__":
