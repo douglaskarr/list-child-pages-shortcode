@@ -29,7 +29,10 @@
     "allow-plugins": {
       "dealerdirect/phpcodesniffer-composer-installer": true
     },
-    "sort-packages": true
+    "sort-packages": true,
+    "platform": {
+      "php": "7.4.33"
+    }
   },
   "scripts": {
     "lint": "php -l dklcp-shortcode.php && php -l includes/legacy.php",
