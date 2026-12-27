@@ -79,7 +79,7 @@ Example 6: Explicitly set the parent as the current page and use large images:
 * `shortcode_atts_listchildpages` – the standard WordPress filter for the shortcode's attributes.
 * `dklcp/listchildpages/html` – the 1.x output filter. It still runs but is deprecated; use `dknm_lcp_html`.
 
-Built by [DK New Media](https://dknewmedia.com/?utm_source=wordpress.org&utm_medium=plugin&utm_campaign=list-child-pages-shortcode&utm_content=readme-author). Visit [Martech Zone](https://martech.zone/wordpress-list-child-pages-plugin/?utm_source=wordpress.org&utm_medium=plugin&utm_campaign=list-child-pages-shortcode&utm_content=readme-docs) for updates on this plugin and other marketing tools.
+Built by [DK New Media](https://dknewmedia.com/?utm_source=wordpress.org&utm_medium=plugin&utm_campaign=list-child-pages-shortcode&utm_content=readme-author). Visit [Martech Zone](https://martech.zone/wordpress-list-child-pages-plugin/?utm_source=wordpress.org&utm_medium=plugin&utm_campaign=list-child-pages-shortcode&utm_content=readme-docs) for updates on this plugin and other marketing tools. See our [additional free WordPress plugins on Martech Zone](https://martech.zone/free-wordpress-plugins/?utm_source=wordpress.org&utm_medium=plugin&utm_campaign=list-child-pages-shortcode&utm_content=readme-free-plugins).
 
 == Installation ==
 
