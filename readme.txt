@@ -22,6 +22,10 @@ DK List Child Pages Shortcode adds a `[listchildpages]` shortcode that lists the
 * Add your own CSS classes to the list, items, and links.
 * No settings, no database tables, no external services, no tracking.
 
+= Video Overview =
+
+https://www.youtube.com/watch?v=4P7NE5KAyiA
+
 = Usage =
 
 The shortcode is `[listchildpages]...[/listchildpages]`. `[dknm_list_child_pages]` works the same way. It accepts several attributes:
